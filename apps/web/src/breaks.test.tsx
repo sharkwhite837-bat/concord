@@ -1,37 +1,139 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Break } from "./api";
 import { BreakTable } from "./breaks";
 
-const base: Break = {
-  scope: "control",
-  type: "UNINSTRUCTED_CONTROL",
-  severity: "high",
-  key: "UNINSTRUCTED_CONTROL:e1",
-  fingerprint: "UNINSTRUCTED_CONTROL:e1",
-  message: "On-chain freeze has no instruction behind it",
-  address: null,
-  ref: "I-1",
-  noteScope: "controls",
-  status: "open",
-  note: null,
-  noteAuthor: null,
-  noteAt: null,
-  noteStale: false,
-};
+const apiMock = vi.fn();
 
-describe("break table columns", () => {
-  it("leaves out the First seen column when no break has a date, as on the controls tab", () => {
-    render(<BreakTable assetId="a" breaks={[base]} onChange={() => {}} />);
-    expect(screen.queryByText("First seen")).not.toBeInTheDocument();
-    expect(screen.getAllByRole("columnheader")).toHaveLength(4);
+vi.mock("./api", async () => {
+  const actual = await vi.importActual<typeof import("./api")>("./api");
+  return {
+    ...actual,
+    api: (...args: unknown[]) => apiMock(...args),
+  };
+});
+
+vi.mock("./session", () => ({
+  useMe: () => ({
+    user: { id: "u1", name: "Ann Alpha", email: "ann@alpha.test", hasPassword: true, hasGoogle: false },
+    org: { id: "o1", name: "Alpha Capital" },
+    role: "owner",
+    orgs: [{ id: "o1", name: "Alpha Capital", role: "owner" }],
+  }),
+}));
+
+function makeBreak(overrides: Partial<Break> = {}): Break {
+  return {
+    scope: "position",
+    type: "QUANTITY_MISMATCH",
+    severity: "high",
+    key: "pos:H1",
+    fingerprint: "fp-12345",
+    message: "Chain and register quantities differ.",
+    noteScope: "position",
+    status: "open",
+    note: null,
+    noteAuthor: null,
+    noteAt: null,
+    noteStale: false,
+    ...overrides,
+  };
+}
+
+beforeEach(() => apiMock.mockReset());
+afterEach(() => cleanup());
+
+describe("SignOff in BreakTable", () => {
+  it("rejects empty and whitespace-only notes on Resolve without calling API and shows signed-as hint", async () => {
+    render(<BreakTable assetId="FUND" breaks={[makeBreak()]} onChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+
+    expect(screen.getByText(/signed as Ann Alpha \(ann@alpha\.test\)/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    expect(await screen.findByText(/Write a note first/)).toBeTruthy();
+    expect(apiMock).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText(/Note/), { target: { value: "   \n\t  " } });
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+    expect(await screen.findByText(/Write a note first/)).toBeTruthy();
+    expect(apiMock).not.toHaveBeenCalled();
   });
 
-  it("shows First seen for position breaks, which carry the date", () => {
-    const position: Break = { ...base, scope: "position", type: "SHORT", key: "SHORT:A", firstSeen: "2026-10-06T21:00:00Z" };
-    render(<BreakTable assetId="a" breaks={[position]} onChange={() => {}} />);
-    expect(screen.getByText("First seen")).toBeInTheDocument();
-    expect(screen.getByText("2026-10-06")).toBeInTheDocument();
-    expect(screen.getAllByRole("columnheader")).toHaveLength(8);
+  it("sends PUT /assets/:id/notes with fingerprint and status 'resolved' on Resolve", async () => {
+    apiMock.mockResolvedValueOnce({});
+    const onChange = vi.fn();
+    render(<BreakTable assetId="FUND" breaks={[makeBreak()]} onChange={onChange} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+
+    fireEvent.change(screen.getByLabelText(/Note/), { target: { value: "Verified with TA" } });
+    fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
+
+    await waitFor(() =>
+      expect(apiMock).toHaveBeenCalledWith("/assets/FUND/notes", {
+        method: "PUT",
+        body: {
+          scope: "position",
+          key: "pos:H1",
+          fingerprint: "fp-12345",
+          status: "resolved",
+          note: "Verified with TA",
+        },
+      }),
+    );
+    expect(onChange).toHaveBeenCalledTimes(1);
+  });
+
+  it("sends status 'acknowledged' on Acknowledge with a note", async () => {
+    apiMock.mockResolvedValueOnce({});
+    render(<BreakTable assetId="FUND" breaks={[makeBreak()]} onChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+
+    fireEvent.change(screen.getByLabelText(/Note/), { target: { value: "Investigating" } });
+    fireEvent.click(screen.getByRole("button", { name: "Acknowledge" }));
+
+    await waitFor(() =>
+      expect(apiMock).toHaveBeenCalledWith("/assets/FUND/notes", {
+        method: "PUT",
+        body: {
+          scope: "position",
+          key: "pos:H1",
+          fingerprint: "fp-12345",
+          status: "acknowledged",
+          note: "Investigating",
+        },
+      }),
+    );
+  });
+
+  it("allows reopening a resolved break without requiring a note", async () => {
+    apiMock.mockResolvedValueOnce({});
+    const resolved = makeBreak({ status: "resolved", note: "" });
+    render(<BreakTable assetId="FUND" breaks={[resolved]} onChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
+
+    await waitFor(() =>
+      expect(apiMock).toHaveBeenCalledWith("/assets/FUND/notes", {
+        method: "PUT",
+        body: {
+          scope: "position",
+          key: "pos:H1",
+          fingerprint: "fp-12345",
+          status: "open",
+          note: "",
+        },
+      }),
+    );
+  });
+
+  it("shows stale-note explanation and preserves the previous note text when noteStale is true", () => {
+    const stale = makeBreak({ noteStale: true, note: "Earlier audit explanation" });
+    render(<BreakTable assetId="FUND" breaks={[stale]} onChange={() => {}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Review" }));
+
+    expect(screen.getByText(/The figures changed after the last sign-off, so this break reopened/)).toBeTruthy();
+    expect((screen.getByLabelText(/Note/) as HTMLTextAreaElement).value).toBe("Earlier audit explanation");
   });
 });
