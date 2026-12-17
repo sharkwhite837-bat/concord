@@ -44,6 +44,7 @@ export function useLoad<T>(load: () => Promise<T>, deps: unknown[]) {
 }
 
 /** Runs an action with busy and error state for a form or a button. */
+/** Wrap an async mutation; `run` returns `true` on success and `false` on error. */
 export function useAction() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
@@ -74,6 +75,7 @@ const LOOKS: Record<Variant, string> = {
 const BUTTON =
   "inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded border px-3 text-[13px] font-medium transition-[transform,background-color,opacity] duration-150 active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50";
 
+/** Standard dashboard button (defaults to `type="button"` and disables while `busy`). */
 export function Button({
   variant = "quiet",
   busy,
@@ -206,6 +208,7 @@ export function short(value: string): string {
   return value.length > 14 ? `${value.slice(0, 5)}…${value.slice(-5)}` : value;
 }
 
+/** Render a truncated Stellar address with click-to-copy. Use for all Stellar addresses. */
 export function Addr({ value }: { value: string | null | undefined }) {
   const network = useContext(NetworkContext);
   const [copied, setCopied] = useState(false);
@@ -274,6 +277,7 @@ export function trimFractionalZeros(value: string): string {
   return value.replace(/0+$/, "").replace(/\.$/, "") || "0";
 }
 
+/** Render a token quantity in tabular numerals with trailing zeros trimmed. Use for all token amounts. */
 export function Units({ value, signed }: { value: string | null | undefined; signed?: boolean }) {
   if (value === null || value === undefined) return <span className="text-muted">n/a</span>;
   const negative = value.startsWith("-");
@@ -290,6 +294,7 @@ export function Units({ value, signed }: { value: string | null | undefined; sig
   );
 }
 
+/** Format an ISO-8601 timestamp as concise UTC text. Use for all displayed timestamps. */
 export function when(iso: string | null | undefined): string {
   if (!iso) return "never";
   return `${iso.slice(0, 10)} ${iso.slice(11, 19)} UTC`;
